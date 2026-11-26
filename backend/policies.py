@@ -4,6 +4,19 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 
+class WindowClosedError(HTTPException):
+    """时段窗非 open：正式写口必须整笔拒写（signboard-03 关闭窗侧屏案）。"""
+
+    def __init__(self, status: str):
+        label = {"closed": "已关闭", "paused": "已暂停"}.get(status, "未开放")
+        super().__init__(
+            status_code=409,
+            detail=f"时段窗{label}，禁止正式发布（账实互斥：关闭窗正式零增）",
+        )
+        self.code = "window_closed"
+        self.window_status = status
+
+
 def assert_zone_risk_for_outdoor(zone_type: str, risk_level: int) -> None:
     if zone_type == "outdoor" and risk_level < 3:
         raise HTTPException(400, "室外分区风险等级至少为 3")
@@ -16,7 +29,7 @@ def assert_playlist_ready(status: str) -> None:
 
 def assert_window_open(status: str) -> None:
     if status != "open":
-        raise HTTPException(409, "时段窗未开放，禁止发布")
+        raise WindowClosedError(status)
 
 
 def assert_screen_online(status: str) -> None:

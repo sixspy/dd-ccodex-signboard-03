@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from models import DOMAIN, PRODUCT_NAME, SKELETON, SUB_DIRECTION, USERS
@@ -24,10 +25,41 @@ PRODUCT_META = {
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # busy_timeout 是连接态，只读库也可设置；WAL 仅为并发优化，只读/无权写库头时
+    # 降级为默认回滚日志，正确性仍由 BEGIN IMMEDIATE + UNIQUE 原子抢锁保证。
+    conn.execute("PRAGMA busy_timeout=5000")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:
+        pass
     return conn
+
+
+@contextmanager
+def immediate_tx():
+    """同事务跨表账实写原语。
+
+    进入即 ``BEGIN IMMEDIATE`` 拿到数据库写锁，随后在 *同一事务* 内联查时段
+    状态并写正式发布册，提交前其它连接无法改动时段行，杜绝 check-then-insert
+    的 TOCTOU 脱钩。退出时提交；异常整笔回滚；连接必定关闭。
+    """
+    conn = connect()
+    conn.isolation_level = None  # 切到 autocommit，事务边界由下面显式控制
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 SCHEMA = """

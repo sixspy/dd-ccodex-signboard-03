@@ -28,8 +28,14 @@ def list_screens(authorization: str | None = Header(default=None)):
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT s.*, z.code zone_code, z.title zone_title, z.zone_type, z.risk_level
-            FROM screens s JOIN zones z ON z.id=s.zone_id
+            SELECT s.*, z.code zone_code, z.title zone_title, z.zone_type, z.risk_level,
+                   p.id official_pub_id, p.version official_version, p.window_id pub_window_id,
+                   w.code window_code, w.status window_status
+            FROM screens s
+            JOIN zones z ON z.id=s.zone_id
+            LEFT JOIN publications p
+              ON p.screen_id=s.id AND p.official=1 AND p.status='published'
+            LEFT JOIN time_windows w ON w.id=p.window_id
             ORDER BY s.id
             """
         ).fetchall()
@@ -38,6 +44,8 @@ def list_screens(authorization: str | None = Header(default=None)):
         d = dict(r)
         d["status_label"] = SCREEN_STATUS_LABEL.get(d["status"], d["status"])
         d["zone_type_label"] = ZONE_TYPE_LABEL.get(d["zone_type"], d["zone_type"])
+        # 账实互斥：该屏正式发布挂在一个非开放时段窗上
+        d["closed_window_bound"] = bool(d.get("official_pub_id") and d.get("window_status") and d["window_status"] != "open")
         items.append(d)
     return {"items": items}
 
